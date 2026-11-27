@@ -1,0 +1,34 @@
+name: Windows Build
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Option A: use the Zig setup action (matches your pinned 0.16.0)
+      - name: Setup Zig
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      # Option B: if your repo requires the custom prepare step
+      # - name: Prepare build
+      #   run: powershell -ExecutionPolicy Bypass -File publishing/prepare-build.ps1
+
+      - name: Build native components
+        run: powershell -ExecutionPolicy Bypass -File native/build.ps1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: zig-out/bin/*.exe   # adjust to your actual output path
+          if-no-files-found: error
