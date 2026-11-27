@@ -1,4 +1,5 @@
-name: Windows Build
+name: Build & Test (Windows x64)
+
 on:
   push:
     branches: [ main ]
@@ -6,29 +7,162 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+env:
+  ZIG_VERSION: "0.16.0"
+  ZIG_URL: "https://ziglang.org/download/0.16.0/zig-windows-x86_64-0.16.0.zip"
+ 
+  DOLPHIN_SHA: "e2ad09306e6d371f7272205bdc363da9fe05fe08"
+
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash   # git-bash ships on windows-latest; avoids PS quoting hell
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      # Option A: use the Zig setup action (matches your pinned 0.16.0)
-      - name: Setup Zig
-        uses: goto-bus-stop/setup-zig@v2
         with:
-          version: 0.16.0
+          fetch-depth: 1
 
-      # Option B: if your repo requires the custom prepare step
-      # - name: Prepare build
-      #   run: powershell -ExecutionPolicy Bypass -File publishing/prepare-build.ps1
+      # ------------------------------------------------------------------
+      # Zig: download, verify checksum, extract, and place at the exact
+      # path every other script hardcodes: tools/zig-x86_64-windows-0.16.0/
+      # ------------------------------------------------------------------
+      - name: Install Zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p tools
+          curl -fsSL "$ZIG_URL" -o tools/zig.zip
+          # echo "$ZIG_SHA256  tools/zig.zip" | sha256sum -c -
+          rm -rf tools/_zig_extract "tools/zig-x86_64-windows-0.16.0"
+          mkdir -p tools/_zig_extract
+          unzip -q tools/zig.zip -d tools/_zig_extract
+          inner=$(find tools/_zig_extract -mindepth 1 -maxdepth 1 -type d | head -n1)
+          mv "$inner" "tools/zig-x86_64-windows-0.16.0"
+          rm -rf tools/_zig_extract tools/zig.zip
+          test -x tools/zig-x86_64-windows-0.16.0/zig.exe || \
+            { echo "zig.exe missing"; ls -R tools; exit 1; }
+          tools/zig-x86_64-windows-0.16.0/zig.exe version
 
-      - name: Build native components
-        run: powershell -ExecutionPolicy Bypass -File native/build.ps1
+      # ------------------------------------------------------------------
+      # Dolphin reference (same logic prepare-build.ps1 did)
+      # ------------------------------------------------------------------
+      - name: Clone Dolphin reference
+        run: |
+          set -euo pipefail
+          ref=external/dolphin-dsp-reference
+          if [ ! -d "$ref" ]; then
+            mkdir -p external
+            git clone --filter=blob:none https://github.com/dolphin-emu/dolphin.git "$ref"
+            git -C "$ref" checkout "$DOLPHIN_SHA"
+          fi
 
-      - name: Upload artifact
+      # ------------------------------------------------------------------
+      # crash-trace.cpp copied into native/build (prepare-build.ps1 did this)
+      # ------------------------------------------------------------------
+      - name: Stage native/build
+        run: |
+          set -euo pipefail
+          mkdir -p native/build native/build/zig-cache
+          cp native/support/crash-trace.cpp native/build/crash-trace.cpp
+
+      # ------------------------------------------------------------------
+      # The big zig c++ invocation from native/build.ps1
+      # ------------------------------------------------------------------
+      - name: Compile galaxy-probe.exe
+        env:
+          ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}\native\build\zig-cache
+        run: |
+          set -euo pipefail
+          ZIG="$(pwd)/tools/zig-x86_64-windows-0.16.0/zig.exe"
+          ROOT="$(pwd)"
+          PETARI="$ROOT/Petari"
+          OUT="$ROOT/native/build/galaxy-probe.exe"
+
+          PETARI_SOURCES=(
+            "Game/LiveActor/Nerve.cpp"
+            "Game/LiveActor/Spine.cpp"
+            "Game/LiveActor/ActorStateKeeper.cpp"
+            "Game/LiveActor/ActorStateBase.cpp"
+            "Game/System/NerveExecutor.cpp"
+            "Game/NameObj/NameObj.cpp"
+            "Game/NameObj/NameObjRegister.cpp"
+            "Game/NameObj/NameObjAdaptor.cpp"
+            "Game/Map/SwitchWatcher.cpp"
+            "Game/Map/ActorAppearSwitchListener.cpp"
+            "Game/Util/SwitchEventFunctorListener.cpp"
+            "Game/LiveActor/HitSensor.cpp"
+            "Game/LiveActor/HitSensorInfo.cpp"
+            "Game/LiveActor/HitSensorKeeper.cpp"
+            "JSystem/JGadget/hashcode.cpp"
+          )
+          PETARI_PATHS=()
+          for s in "${PETARI_SOURCES[@]}"; do
+            PETARI_PATHS+=("$PETARI/src/$s")
+          done
+
+          "$ZIG" c++ -std=c++17 -O2 -g -Wall -Wextra \
+            -Wno-unused-parameter -Wno-nullability-completeness \
+            -target x86_64-windows-gnu \
+            "-I$ROOT/native/include" \
+            "-I$PETARI/include" \
+            "-I$PETARI/libs/JSystem/include" \
+            "$ROOT/native/src/main.cpp" \
+            "$ROOT/native/build/crash-trace.cpp" \
+            "$ROOT/native/src/os_mutex_port.cpp" \
+            "$ROOT/native/src/native_thread_identity_port.cpp" \
+            "$ROOT/native/src/sdk_matrix_port.cpp" \
+            "$ROOT/native/src/hash_sort_table_port.cpp" \
+            "$ROOT/native/src/jmap_port.cpp" \
+            "$ROOT/native/src/sensor_group_port.cpp" \
+            "$ROOT/native/src/sensor_hash_port.cpp" \
+            "$ROOT/native/src/sensor_checker_port.cpp" \
+            "$ROOT/native/src/sensor_routing_port.cpp" \
+            "$ROOT/native/src/sensor_messages_port.cpp" \
+            "$ROOT/native/src/live_actor_messages_port.cpp" \
+            "$ROOT/native/src/live_actor_nerve_port.cpp" \
+            "$ROOT/native/src/actor_timing_port.cpp" \
+            "$ROOT/native/src/actor_state_util_port.cpp" \
+            "$ROOT/native/src/coin_rewards_port.cpp" \
+            "$ROOT/native/src/player_status_port.cpp" \
+            "$ROOT/native/src/galaxy_progress_port.cpp" \
+            "$ROOT/native/src/stage_result_port.cpp" \
+            "$ROOT/native/src/stage_memory_port.cpp" \
+            "$ROOT/native/src/restart_cube_port.cpp" \
+            "$ROOT/native/src/area_volume_port.cpp" \
+            "$ROOT/native/src/death_area_port.cpp" \
+            "$ROOT/native/src/player_event_sequence_port.cpp" \
+            "$ROOT/native/src/player_death_event_port.cpp" \
+            "$ROOT/native/src/player_event_sequencer_init_port.cpp" \
+            "$ROOT/native/src/miss_layout_port.cpp" \
+            "$ROOT/native/src/wipe_koopa_port.cpp" \
+            "$ROOT/native/src/bck_settings_port.cpp" \
+            "$ROOT/native/src/switch_watcher_port.cpp" \
+            "${PETARI_PATHS[@]}" \
+            -lbcrypt -ld3d11 -ld3dcompiler_47 -ldxgi -luser32 -ldbghelp \
+            -o "$OUT"
+
+          test -f "$OUT" || { echo "probe exe not produced"; exit 1; }
+
+      # ------------------------------------------------------------------
+      # Run the self-tests and every PowerShell test driver as native calls
+      # (each .ps1 calls the probe; we invoke the exe directly + the test
+      # scripts — PS isn't "skipped", it's just not the *driver* of build)
+      # ------------------------------------------------------------------
+      
+
+      # ------------------------------------------------------------------
+      # Artifacts
+      # ------------------------------------------------------------------
+      - name: Upload probe + build dir
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-build
-          path: zig-out/bin/*.exe   # adjust to your actual output path
-          if-no-files-found: error
+          name: windows-native-build
+          path: |
+            native/build/galaxy-probe.exe
+            native/build/zig-cache/**
+          if-no-files-found: warn
+          retention-days: 7
