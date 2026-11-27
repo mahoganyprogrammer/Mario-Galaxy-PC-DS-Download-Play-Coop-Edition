@@ -8,9 +8,8 @@ on:
   workflow_dispatch:
 
 env:
-  ZIG_VERSION: "0.17.1"
+  ZIG_VERSION: "0.16.0"
   ZIG_URL: "https://ziglang.org/download/0.16.0/zig-x86_64-windows-0.16.0.zip"
- 
   DOLPHIN_SHA: "e2ad09306e6d371f7272205bdc363da9fe05fe08"
 
 jobs:
@@ -18,7 +17,7 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        shell: bash   # git-bash ships on windows-latest; avoids PS quoting hell
+        shell: bash
 
     steps:
       - name: Checkout
@@ -26,16 +25,11 @@ jobs:
         with:
           fetch-depth: 1
 
-      # ------------------------------------------------------------------
-      # Zig: download, verify checksum, extract, and place at the exact
-      # path every other script hardcodes: tools/zig-x86_64-windows-0.16.0/
-      # ------------------------------------------------------------------
       - name: Install Zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p tools
           curl -fsSL "$ZIG_URL" -o tools/zig.zip
-          # echo "$ZIG_SHA256  tools/zig.zip" | sha256sum -c -
           rm -rf tools/_zig_extract "tools/zig-x86_64-windows-0.16.0"
           mkdir -p tools/_zig_extract
           unzip -q tools/zig.zip -d tools/_zig_extract
@@ -46,9 +40,6 @@ jobs:
             { echo "zig.exe missing"; ls -R tools; exit 1; }
           tools/zig-x86_64-windows-0.16.0/zig.exe version
 
-      # ------------------------------------------------------------------
-      # Dolphin reference (same logic prepare-build.ps1 did)
-      # ------------------------------------------------------------------
       - name: Clone Dolphin reference
         run: |
           set -euo pipefail
@@ -59,18 +50,12 @@ jobs:
             git -C "$ref" checkout "$DOLPHIN_SHA"
           fi
 
-      # ------------------------------------------------------------------
-      # crash-trace.cpp copied into native/build (prepare-build.ps1 did this)
-      # ------------------------------------------------------------------
       - name: Stage native/build
         run: |
           set -euo pipefail
           mkdir -p native/build native/build/zig-cache
           cp native/support/crash-trace.cpp native/build/crash-trace.cpp
 
-      # ------------------------------------------------------------------
-      # The big zig c++ invocation from native/build.ps1
-      # ------------------------------------------------------------------
       - name: Compile galaxy-probe.exe
         env:
           ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}\native\build\zig-cache
@@ -107,6 +92,7 @@ jobs:
             -Wno-unused-parameter -Wno-nullability-completeness \
             -target x86_64-windows-gnu \
             "-I$ROOT/native/include" \
+            "-I$ROOT/native/include-runtime" \
             "-I$PETARI/include" \
             "-I$PETARI/libs/JSystem/include" \
             "$ROOT/native/src/main.cpp" \
@@ -146,16 +132,35 @@ jobs:
 
           test -f "$OUT" || { echo "probe exe not produced"; exit 1; }
 
-      # ------------------------------------------------------------------
-      # Run the self-tests and every PowerShell test driver as native calls
-      # (each .ps1 calls the probe; we invoke the exe directly + the test
-      # scripts — PS isn't "skipped", it's just not the *driver* of build)
-      # ------------------------------------------------------------------
-      
+      - name: Self-tests
+        run: |
+          set -euo pipefail
+          native/build/galaxy-probe.exe --self-test
 
-      # ------------------------------------------------------------------
-      # Artifacts
-      # ------------------------------------------------------------------
+      - name: DSP ROM boot HLE tests
+        shell: pwsh
+        run: ./native/test-dsp-rom-boot-hle.ps1
+
+      - name: DSP ROM mailbox integration tests
+        shell: pwsh
+        run: ./native/test-dsp-rom-mailbox.ps1
+
+      - name: DSP boot HLE tests
+        shell: pwsh
+        run: ./native/test-dsp-boot-hle.ps1
+
+      - name: DSP audio command HLE tests
+        shell: pwsh
+        run: ./native/test-dsp-audio-command-hle.ps1
+
+      - name: DSP audio command HLE integration tests
+        shell: pwsh
+        run: ./native/test-dsp-audio-command-hle-integration.ps1
+
+      - name: DSP mailbox transport tests
+        shell: pwsh
+        run: ./native/test-dsp-mailbox.ps1
+
       - name: Upload probe + build dir
         if: always()
         uses: actions/upload-artifact@v4
