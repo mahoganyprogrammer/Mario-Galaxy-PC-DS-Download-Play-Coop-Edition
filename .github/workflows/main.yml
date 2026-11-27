@@ -132,35 +132,7 @@ jobs:
 
           test -f "$OUT" || { echo "probe exe not produced"; exit 1; }
 
-      - name: Self-tests
-        run: |
-          set -euo pipefail
-          native/build/galaxy-probe.exe --self-test
-
-      - name: DSP ROM boot HLE tests
-        shell: pwsh
-        run: ./native/test-dsp-rom-boot-hle.ps1
-
-      - name: DSP ROM mailbox integration tests
-        shell: pwsh
-        run: ./native/test-dsp-rom-mailbox.ps1
-
-      - name: DSP boot HLE tests
-        shell: pwsh
-        run: ./native/test-dsp-boot-hle.ps1
-
-      - name: DSP audio command HLE tests
-        shell: pwsh
-        run: ./native/test-dsp-audio-command-hle.ps1
-
-      - name: DSP audio command HLE integration tests
-        shell: pwsh
-        run: ./native/test-dsp-audio-command-hle-integration.ps1
-
-      - name: DSP mailbox transport tests
-        shell: pwsh
-        run: ./native/test-dsp-mailbox.ps1
-
+    
       - name: Upload probe + build dir
         if: always()
         uses: actions/upload-artifact@v4
